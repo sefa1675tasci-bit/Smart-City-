@@ -1,0 +1,293 @@
+﻿<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Akıllı Şehir Kontrol Merkezi - Canlı Navigasyon Paneli</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/7.0.5/signalr.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            display: flex;
+            height: 100vh;
+        }
+
+        #sidebar {
+            width: 350px;
+            background: #2c3e50;
+            color: white;
+            padding: 20px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        #map {
+            flex-grow: 1;
+            height: 100%;
+            background: #e5e9f0;
+        }
+
+        .btn {
+            background: #e74c3c;
+            color: white;
+            border: none;
+            padding: 12px;
+            cursor: pointer;
+            font-weight: bold;
+            border-radius: 5px;
+            margin-bottom: 12px;
+            width: 100%;
+            font-size: 13px;
+            transition: 0.2s;
+        }
+
+            .btn:hover {
+                opacity: 0.9;
+            }
+
+        .btn-parking {
+            background: #3498db;
+        }
+
+        .btn-tamper {
+            background: #f39c12;
+        }
+
+        .status-box {
+            background: #34495e;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 10px;
+        }
+
+        .route-badge {
+            display: inline-block;
+            padding: 8px 12px;
+            background: #27ae60;
+            border-radius: 3px;
+            font-weight: bold;
+            margin-top: 5px;
+            font-size: 12px;
+            width: 100%;
+            box-sizing: border-box;
+            text-align: center;
+        }
+
+        .live-indicator {
+            color: #2ecc71;
+            font-weight: bold;
+            animation: blink 1s infinite;
+        }
+
+        .custom-emoji-icon {
+            font-size: 34px;
+            text-align: center;
+            line-height: 1;
+        }
+
+        @keyframes blink {
+            0% {
+                opacity: 0.3;
+            }
+
+            50% {
+                opacity: 1;
+            }
+
+            100% {
+                opacity: 0.3;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <div>
+            <h2>Akıllı Şehir v8.0 🌆🧭</h2>
+            <p><span class="live-indicator">● CANLI NAVİGASYON AKTİF</span></p>
+            <hr style="border: 0; height: 1px; background: #455a64; margin-bottom: 20px;">
+
+            <button class="btn btn-parking" onclick="startNavigationRace()">🏁 NAVİGASYON YARIŞINI BAŞLAT</button>
+            <button class="btn" onclick="triggerEmergency()">🔥 YANGIN ALARMI TETİKLE (İTFAİYE)</button>
+            <button class="btn btn-tamper" onclick="simulateTamper()">🚨 KONTEYNER SABOTAJI BİLDİR</button>
+
+            <div class="status-box">
+                <h3>Sistem Durumu</h3>
+                <div id="sync-time">Eşitleniyor...</div>
+                <div id="api-speed">Sinyal Durumu: Bağlanıyor...</div>
+                <div style="margin-top:10px; font-weight:bold;">Aktif Koridor Modu:</div>
+                <div id="route-status" class="route-badge">Rutin Devriye Modu</div>
+            </div>
+        </div>
+        <div>
+            <p style="font-size: 11px; color: #bdc3c7; text-align: center;">Güvenli Emoji Katmanı • Navigasyon Akışı</p>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // Haritayı başlatıyoruz
+        const map = L.map('map').setView([41.0115, 28.9600], 14);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap'
+        }).addTo(map);
+
+        
+        const createEmojiIcon = (emoji) => L.divIcon({
+            html: `<div class="custom-emoji-icon">${emoji}</div>`,
+            className: 'dummy-class',
+            iconSize: [40, 40],
+            iconAnchor: [20, 20],
+            popupAnchor: [0, -20]
+        });
+
+        const homeIcon = createEmojiIcon('🏠');
+        const containerIcon = createEmojiIcon('🗑️');
+        const parkingIcon = createEmojiIcon('🅿️');
+        const truckIcon = createEmojiIcon('🚛');
+        const policeIcon = createEmojiIcon('🚓');
+        const fireTruckIcon = createEmojiIcon('🚒');
+
+        const parkingCoords = [41.0175, 28.9715];
+        const fireCoords = [41.0310, 28.9480];
+
+        
+        let homeMarker = L.marker([41.0200, 28.9730], { icon: homeIcon }).addTo(map);
+        let containerMarker = L.marker([41.0100, 28.9520], { icon: containerIcon }).addTo(map);
+        let parkingMarker = L.marker(parkingCoords, { icon: parkingIcon }).addTo(map).bindPopup("<b>🅿️ İSPARK Otoparkı</b><br>Durum: Boş Yer Var!");
+
+        
+        let truckMarker = L.marker([41.0012, 28.9550], { icon: truckIcon }).addTo(map).bindPopup("<b>🚛 Temizlik Kamyonu</b>");
+        let policeMarker = L.marker([41.0030, 28.9400], { icon: policeIcon }).addTo(map).bindPopup("<b>🚓 Asayiş Polis Devriyesi</b>");
+        let fireMarker = L.marker([41.0012, 28.9550], { icon: fireTruckIcon }); // Başta gizli
+
+        
+        const truckRoute = [[41.0012, 28.9550], [41.0045, 28.9535], [41.0082, 28.9522], [41.0112, 28.9560], [41.0142, 28.9610], [41.0160, 28.9662], parkingCoords];
+        const policeRoute = [[41.0030, 28.9400], [41.0065, 28.9430], [41.0090, 28.9485], [41.0115, 28.9540], [41.0135, 28.9600], [41.0155, 28.9670], parkingCoords];
+        const fireRoute = [[41.0012, 28.9550], [41.0100, 28.9520], [41.0250, 28.9500], fireCoords];
+
+        
+        function generateNavigationSteps(route, stepsPerSegment) {
+            let pts = [];
+            for (let i = 0; i < route.length - 1; i++) {
+                let start = route[i], end = route[i + 1];
+                for (let j = 0; j < stepsPerSegment; j++) {
+                    let r = j / stepsPerSegment;
+                    pts.push([start[0] + (end[0] - start[0]) * r, start[1] + (end[1] - start[1]) * r]);
+                }
+            }
+            pts.push(route[route.length - 1]);
+            return pts;
+        }
+
+        const navTruckPts = generateNavigationSteps(truckRoute, 50);
+        const navPolicePts = generateNavigationSteps(policeRoute, 50);
+        const navFirePts = generateNavigationSteps(fireRoute, 40);
+
+        L.polyline(truckRoute, { color: '#e74c3c', weight: 3, opacity: 0.3, dashArray: '5, 5' }).addTo(map);
+        L.polyline(policeRoute, { color: '#3498db', weight: 3, opacity: 0.3, dashArray: '5, 5' }).addTo(map);
+
+        
+        async function startNavigationRace() {
+            await fetch('/api/CityDashboard/reset-parking', { method: 'POST' });
+
+            truckMarker.setLatLng(truckRoute[0]).bindPopup("<b>🚛 Kamyon:</b> Rota Başlatıldı...").openPopup();
+            policeMarker.setLatLng(policeRoute[0]).bindPopup("<b>🚓 Polis:</b> Rota Başlatıldı...");
+            if (map.hasLayer(fireMarker)) map.removeLayer(fireMarker);
+
+            let idx = 0;
+           
+            const navigationClock = setInterval(async () => {
+                let truckMoved = false;
+                let policeMoved = false;
+
+                if (idx < navTruckPts.length) { truckMarker.setLatLng(navTruckPts[idx]); truckMoved = true; }
+                if (idx < navPolicePts.length) { policeMarker.setLatLng(navPolicePts[idx]); policeMoved = true; }
+                idx++;
+
+                if (!truckMoved && !policeMoved) {
+                    clearInterval(navigationClock);
+
+                    const req1 = fetch('/api/CityDashboard/book-parking?routeId=1');
+                    const req2 = fetch('/api/CityDashboard/book-parking?routeId=2');
+                    const [res1, res2] = await Promise.all([req1, req2]);
+                    const d1 = await res1.json();
+
+                    if (d1.success) {
+                        truckMarker.setLatLng(parkingCoords).bindPopup("<b>🚛 Kamyon:</b> <span style='color:green;'>Otoparka Girdi! 🎯</span>").openPopup();
+                        policeMarker.setLatLng([41.0200, 28.9690]).bindPopup("<b>🚓 Polis:</b> <span style='color:red;'>Otopark Dolu!</span>");
+                    } else {
+                        policeMarker.setLatLng(parkingCoords).bindPopup("<b>🚓 Polis:</b> <span style='color:green;'>Otoparka Girdi! 🎯</span>").openPopup();
+                        truckMarker.setLatLng([41.0200, 28.9690]).bindPopup("<b>🚛 Kamyon:</b> <span style='color:red;'>Otopark Dolu!</span>");
+                    }
+                    updateMapData();
+                }
+            }, 500);
+        }
+
+        
+        async function triggerEmergency() {
+            await fetch('/api/CityDashboard/trigger-emergency-alarm?reason=Yangin', { method: 'POST' });
+            fireMarker.addTo(map).setLatLng(fireRoute[0]).bindPopup("<b> İtfaiye:</b> Çıkış Yapıldı!").openPopup();
+
+            let idx = 0;
+            const fireClock = setInterval(() => {
+                if (idx < navFirePts.length) {
+                    fireMarker.setLatLng(navFirePts[idx]);
+                    idx++;
+                } else {
+                    clearInterval(fireClock);
+                    fireMarker.bindPopup("<b style='color:red;'> İtfaiye Olay Yerinde!</b>").openPopup();
+                }
+            }, 400);
+        }
+
+        async function simulateTamper() {
+            await fetch('/api/CityDashboard/simulate-tamper?isTampered=true', { method: 'POST' });
+        }
+
+        
+        async function updateMapData() {
+            try {
+                const response = await fetch('/api/CityDashboard/summary');
+                if (!response.ok) return;
+                const data = await response.json();
+
+                document.getElementById('sync-time').innerText = "Son Eşitleme: " + new Date().toLocaleTimeString();
+
+                if (data.smartHomes?.length > 0) {
+                    homeMarker.bindPopup(`<b> Akıllı Ev</b><br>Sakin: ${data.smartHomes[0].ownerName}`);
+                }
+                if (data.containerDetail) {
+                    if (data.containerDetail.isStolenOrTampered) {
+                        containerMarker.setLatLng([41.0450, 29.0330]).bindPopup("<b style='color:purple;'>🚨 Konteyner Çalındı!</b>").openPopup();
+                        document.getElementById('route-status').innerText = "Hırsızlık Takip Modu";
+                        document.getElementById('route-status').style.background = "#9b59b6";
+                    } else {
+                        containerMarker.bindPopup(`<b> Konteyner Doluluk:</b> %${data.containerDetail.fillLevel}`);
+                    }
+                }
+            } catch (e) { console.log("Veri çekme hatası"); }
+        }
+
+        
+        const connection = new signalR.HubConnectionBuilder().withUrl("/cityHub").withAutomaticReconnect().build();
+        connection.on("TriggerUIRefresh", () => { updateMapData(); });
+        connection.start().then(() => {
+            document.getElementById('api-speed').innerText = "Sinyal Durumu: Aktif ⚡";
+            updateMapData();
+        }).catch(err => {
+            document.getElementById('api-speed').innerText = "Sinyal Durumu: HTTP Modu Active";
+            updateMapData();
+        });
+    </script>
+</body>
+</html>
